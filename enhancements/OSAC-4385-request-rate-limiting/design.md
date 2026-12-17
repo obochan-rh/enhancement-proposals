@@ -70,6 +70,15 @@ API on any CI path.
 - **Scope**: the gRPC server and REST gateway only. The console proxy
   (long-lived websockets), MCP server and metrics endpoints are
   excluded and listed under Tech debt management.
+- **Double charging is defined, not accidental**: the REST gateway
+  fronts the gRPC server (`--grpc-server-address=
+  fulfillment-internal-api:8001`), so one REST request is charged
+  twice — once at the REST middleware (caller's key, public boundary)
+  and once at the gRPC interceptor for the rest-gateway's hop (keyed
+  on the rest-gateway pod address, internal boundary). The internal
+  budget must therefore be sized to carry the full public REST load
+  plus native internal traffic; this is the same coalescing tradeoff
+  the XFF mechanism makes, applied to the rest-gateway.
 
 ### Definitions
 
@@ -94,6 +103,13 @@ API on any CI path.
    bucket.
 5. Invalid or missing rate-limit configuration fails startup (fail
    closed), never silently unlimited.
+6. Loopback peers are never limited. The gRPC server's readiness and
+   liveness probes are exec probes that dial `localhost:8000` over TLS
+   (`grpc-server/deployment.yaml`), so they traverse the interceptor
+   chain and would otherwise consume a bucket; exempting the loopback
+   peer protects exactly that path. Remote health calls (a
+   `Health.Check` from another pod or through the Gateway) are *not*
+   exempt — they limit like any other call.
 
 ## API and Access Changes
 
@@ -185,10 +201,9 @@ range is configured.
 - The limiter must not be moved after `authn` in a later refactor: its
   position is the flood-protection property (Guard Rail 1).
 - The gRPC reflection and health services run on the same server and
-  pass through the limiter, so they share the caller's bucket.
-  Kubernetes probes are HTTP and never hit it; only gRPC health
-  consumers are affected, and exempting them is a deliberate non-goal
-  unless CI shows probe flakiness.
+  pass through the limiter. The kubelet probe path is protected by the
+  loopback exemption (Guard Rail 6); remote health consumers limit
+  like any other caller, and exempting them is a deliberate non-goal.
 
 ## Validation Strategy
 
@@ -199,6 +214,9 @@ range is configured.
   the configured limit and assert `RESOURCE_EXHAUSTED` before authn
   error classes; REST equivalent with `429` + `Retry-After`; preflight
   exempt.
+- IT: with the request budget exhausted by external traffic, the pod's
+  readiness and liveness probes keep succeeding (the loopback
+  exemption holds) and the deployment stays Ready.
 - E2E: no dedicated suite — the CI profiles' default limits must be
   high enough that no existing suite test is ever limited; a regression
   here shows up as suite-wide `RESOURCE_EXHAUSTED` noise.
@@ -220,7 +238,7 @@ range is configured.
 
 | Deferred item | Jira | Reason |
 |---|---|---|
-| Cluster-wide bucket state (shared counters) | none yet | per-pod approximation suffices for flood protection at current scale |
+| Cluster-wide bucket state (shared counters) | none yet | decided: per-pod flood protection ships first; shared counting (proposed on the ticket) is the follow-up once per-pod proves insufficient at scale |
 | Tenant-keyed second tier (post-authn) | none yet | needs authn-aware keying; separate decision after the IP tier proves itself |
 | Console-proxy / MCP-server limits | none yet | websocket and MCP traffic profiles differ; separate budgets to design |
 | Gateway-native defense in depth | none yet | revisit once CIO exposes a rate-limit surface |
@@ -230,6 +248,10 @@ range is configured.
 1. Does the CIO-managed Gateway on 4.22 append the client IP to
    `X-Forwarded-For` on the fulfillment HTTPRoutes (it terminates TLS,
    so it can), and what source range do its gateway pods come from?
+   The same question for every other supported ingress path (the
+   OpenShift Route, the envoy driver) — each path's identity
+   preservation must be verified before default-on, since per-address
+   keying degenerates to per-proxy keying wherever XFF is absent.
 2. Does CIO accept user EnvoyFilters against its istiod, making
    gateway-native RL viable as defense in depth later?
 3. Which default rate/burst values keep every existing CI suite

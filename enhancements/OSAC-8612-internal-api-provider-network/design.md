@@ -78,7 +78,11 @@ name. That is the exposure this design removes.
 
 1. A listener only serves its bound hostname: the public Gateway has no
    listener bound to `internalHostname`, so it cannot serve it under any
-   DNS condition.
+   DNS condition. Hostname binding is SNI-based: a client that dials
+   the public address without SNI falls to the listener implementation's
+   default behavior, which is not part of this guarantee — see the
+   Validation Strategy for the no-SNI test that pins what the istio/CIO
+   build actually does there.
 2. `httproute-internal` parents only the private Gateway; no route in
    the chart may attach an internal hostname to the public Gateway.
 3. The private Gateway's address comes only from the private pool; it
@@ -197,8 +201,11 @@ firewall/security-group prerequisite.
 - 8548 gatewayapi E2E suite extension: from the runner (inside the
   provider network) the internal API works via the private address; the
   public Gateway refuses the internal hostname (SNI with no listener
-  match) even when pointed at by DNS; public and private Gateway
-  addresses differ and the private one belongs to the private pool.
+  match) even when pointed at by DNS; a no-SNI/blank-SNI connection to
+  the public address must not reach the internal backend (this pins the
+  istio/CIO default-listener behavior rather than assuming it); public
+  and private Gateway addresses differ and the private one belongs to
+  the private pool.
 
 ## Alternatives
 

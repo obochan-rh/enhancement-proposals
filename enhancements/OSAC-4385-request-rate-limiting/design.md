@@ -49,7 +49,11 @@ API on any CI path.
 - **gRPC**: a `ratelimit` package provides unary and stream interceptors,
   inserted after `validation` and before `tx`. A limited unary call
   fails with `RESOURCE_EXHAUSTED` before the transaction opens; a
-  limited stream is refused at connect time.
+  limited stream is refused at connect time. The stream chain has no
+  transaction interceptor, so there the limiter sits after
+  `validation` and before `authn` — the same position relative to the
+  interceptors that follow, and the asymmetry with the unary chain is
+  deliberate, not something a later refactor should "fix".
 - **REST**: a middleware applied after CORS (CORS preflight requests
   are exempt and never consume budget) and before the mux. A limited
   request returns `429` with a `Retry-After` header.
@@ -180,6 +184,11 @@ range is configured.
   the values comment so operators don't expect a cluster-wide number.
 - The limiter must not be moved after `authn` in a later refactor: its
   position is the flood-protection property (Guard Rail 1).
+- The gRPC reflection and health services run on the same server and
+  pass through the limiter, so they share the caller's bucket.
+  Kubernetes probes are HTTP and never hit it; only gRPC health
+  consumers are affected, and exempting them is a deliberate non-goal
+  unless CI shows probe flakiness.
 
 ## Validation Strategy
 

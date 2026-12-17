@@ -86,7 +86,12 @@ name. That is the exposure this design removes.
 2. `httproute-internal` parents only the private Gateway; no route in
    the chart may attach an internal hostname to the public Gateway.
 3. The private Gateway's address comes only from the private pool; it
-   is never assigned from the public ingress address space.
+   is never assigned from the public ingress address space. There is
+   no public fallback: if the private pool cannot assign (exhausted or
+   misconfigured), the Gateway simply has no address — it reports
+   unprogrammed rather than picking up a public one — and the internal
+   API is down for private clients, which is the correct failure mode
+   for a boundary.
 4. `allowedRoutes` on every listener stays namespace-Selector on the
    release namespace, as today.
 5. With the feature flag off, the rendered output is byte-identical to
@@ -137,11 +142,25 @@ and one additional address pool; load is unchanged.
 3. Default `enabled: true` together with (or after) the OSAC-9187
    default-driver flip.
 4. Route-based installs migrate at cutover: create the private pool and
-   Gateway, reparent the internal route, update private DNS. The Route
-   path is removed by the same cutover, so no window exists where the
-   legacy Route remains while the boundary is half-applied. Until
-   cutover, Route-based deployments are documented as not enforcing the
-   boundary.
+   Gateway, reparent the internal route, update private DNS. Note: the
+   OpenShift chart renders the legacy Routes (`route.yaml`) on
+   `variant: openshift` regardless of `ingress.driver`, so the OSAC-9187
+   driver flip alone does not remove the internal Route from public
+   ingress. Removing the `fulfillment-internal-api` Route (or gating
+   route.yaml on the driver) is an explicit, separately-tracked step of
+   the OSAC-8547 cutover; until it lands, the public Route still
+   serves the internal hostname and the boundary is not enforced on
+   Route-rendering installs. Until cutover, Route-based deployments
+   are documented as not enforcing the boundary.
+5. Rollback is a deliberate security-posture regression: disabling the
+   flag or rolling back the chart restores the single public Gateway
+   serving the internal hostname — the pre-change exposure. A rollback
+   therefore requires the same approval as enabling the original
+   exposure would, is announced as a boundary loss (not a silent
+   infrastructure revert), and during any rollback window the
+   firewall/security-group rules on the provider segment are the only
+   remaining control — which is why they are prerequisites, not
+   optional hardening.
 
 ## Deployment
 
@@ -188,9 +207,13 @@ firewall/security-group prerequisite.
   through the Gateway must traverse the private address too; they sit
   inside the provider network, so they can. Coordinate with OSAC-9197
   (in-cluster callers moving to the Gateway's Service), which touches
-  exactly these callers.
+  exactly these callers: the design carries an explicit in-cluster
+  caller map — every caller of the internal API, the hostname it dials
+  today, and where it moves under OSAC-9197 — produced jointly with
+  that ticket before the flag defaults on.
 - Both Gateways use the same certificate; its SANs must keep covering
-  all six hostnames.
+  all six hostnames — the caller map above doubles as the checklist
+  that no hostname or cert name is missed.
 - The private pool must not overlap the public address space or the
   existing public metallb-config.
 
@@ -206,6 +229,12 @@ firewall/security-group prerequisite.
   istio/CIO default-listener behavior rather than assuming it); public
   and private Gateway addresses differ and the private one belongs to
   the private pool.
+- Outside-provider acceptance run (from a host outside the provider
+  network): the private Gateway address is unreachable; the public
+  ingress does not serve the internal API hostname under any DNS or
+  SNI condition; and the public API itself keeps working. The
+  no-SNI/blank-SNI checks above also run from outside, so the runner
+  being inside the provider network never masks an exposure.
 
 ## Alternatives
 
